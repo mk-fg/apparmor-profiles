@@ -32,6 +32,7 @@ profile waterfox /usr/lib/waterfox/waterfox flags=(attach_disconnected) {
 	deny /etc/motd r, # common file used for fs-access-check, should be silent-denied
 
 	capability sys_admin sys_chroot, # sandboxing stuff in namespaces
+	capability sys_ptrace, # aa requires this for some /proc accesses
 	deny /etc/os-release r, # probably just to display somewhere
 
 	signal receive peer=unconfined,
