@@ -18,7 +18,7 @@ profile waterfox /usr/lib/waterfox/waterfox flags=(attach_disconnected) {
 	#include <abstractions/dconf>
 	#include <abstractions/user-download>
 
-	/usr/lib/waterfox/waterfox cix, # tabs
+	/usr/lib/waterfox/waterfox{,-bin} cix, # tabs, startup sandboxing
 	@{HOME}/.waterfox/url-handler cUx, # dispatcher for magnet: and such
 
 	/usr/lib/waterfox/** rm,
@@ -31,9 +31,7 @@ profile waterfox /usr/lib/waterfox/waterfox flags=(attach_disconnected) {
 	@{HOME}/.waterfox/fs-access-check cix,
 	deny /etc/motd r, # common file used for fs-access-check, should be silent-denied
 
-	deny capability sys_admin,
-	deny capability sys_chroot,
-	deny capability sys_ptrace,
+	capability sys_admin sys_chroot, # sandboxing stuff in namespaces
 	deny /etc/os-release r, # probably just to display somewhere
 
 	signal receive peer=unconfined,
@@ -47,6 +45,10 @@ profile waterfox /usr/lib/waterfox/waterfox flags=(attach_disconnected) {
 
 	owner @{HOME}/.cache/waterfox/{,**} rwkm,
 
+	deny @{HOME} r,
+	deny @{HOME}/.local/share/gvfs-metadata/** r,
+	deny /usr/share/gvfs/** r,
+
 	owner /proc/@{pid}/{fd,task}/ r,
 	owner /proc/@{pid}/task/@{pid}/{stat,comm} r,
 	owner /proc/@{pid}/{cgroup,mountinfo,statm,smaps} r,
@@ -54,11 +56,11 @@ profile waterfox /usr/lib/waterfox/waterfox flags=(attach_disconnected) {
 	/proc/@{pid}/{setgroups,uid_map,gid_map} rw,
 	deny /proc/@{pid}/oom_{,score_}adj rw,
 	deny /sys/fs/cgroup/**/cpu.max r,
+	/proc/pressure/memory r,
 
 	owner /run/user/[0-9]*/dconf/user rw,
 
 	/dev/ r,
-	/dev/shm/org.chromium.* rwkm,
 	/dev/shm/org.mozilla.ipc.* rwkm,
 
 	# Must use TMPDIR=/tmp/waterfox/ env to have it store all its stuff there
@@ -82,20 +84,6 @@ profile waterfox /usr/lib/waterfox/waterfox flags=(attach_disconnected) {
 	/sys/class/hidraw/hidraw* r,
 	/dev/hidraw* rw,
 
-	# File selection dialogs
-	deny @{HOME} r,
-	deny @{HOME}/.local/share/gvfs-metadata/** r,
-	deny /usr/share/gvfs/** r,
-	/etc/fstab r,
-	/run/mount/utab r,
-
-	# Wraps itself in bwrap
-	/usr/bin/bwrap cix,
-	/proc/sys/kernel/random/boot_id r,
-	/proc/sys/kernel/overflowuid r,
-	/proc/sys/kernel/overflowgid r,
-	/proc/sys/user/max_user_namespaces r,
-
 	# TCP/UDP should be enough
 	network tcp,
 	network udp,
@@ -111,7 +99,59 @@ profile waterfox /usr/lib/waterfox/waterfox flags=(attach_disconnected) {
 	# Platform fingerprinting
 	deny /sys/devices/virtual/dmi/id/product_* r,
 
-	### Runs glxtest/vaapitest/etc to check GPU APIs, glycin for images
+
+	### Image loading via glycin + bwrap
+
+	/etc/fstab r,
+	/run/mount/utab r,
+	/proc/@{pid}/mountinfo r,
+
+	/usr/bin/bwrap cx -> glycin,
+	/proc/sys/kernel/random/boot_id r,
+
+	profile glycin flags=(attach_disconnected) {
+		#include <abstractions/base>
+
+		# Complicated bwrap-userns-sandbox creation
+		/usr/bin/bwrap mr,
+		network netlink,
+		userns,
+		capability sys_admin setpcap net_admin sys_ptrace, # cap checks
+
+		/proc/ w,
+		/proc/sys/kernel/{random/boot_id,overflowuid,overflowgid} r,
+		/proc/sys/user/max_user_namespaces r,
+		owner /proc/@{pid}/fd/ r,
+		owner /proc/@{pid}/{setgroups,uid_map,gid_map} rw,
+		owner /proc/@{pid}/mountinfo r,
+
+		mount fstype=tmpfs tmpfs, mount fstype=devpts devpts,
+		mount options in (rw, silent, rslave) /,
+		mount options in (rw, rbind) /tmp/newroot/ -> /tmp/newroot/,
+		mount /oldroot/, mount /oldroot/proc/ -> /proc/, mount /oldroot/** -> /newroot/**,
+		umount,
+
+		/newroot/{,**} rw,
+		/tmp/{old,new}root/ rw,
+		pivot_root oldroot=/tmp/oldroot/ /tmp/,
+		pivot_root oldroot=/newroot/ /newroot/,
+		/usr/bin/true ix, # bwrap exec-test
+
+		# Doesn't need any of the inherited paths
+		deny /apparmor/.null rwk,
+		deny /tmp/waterfox/{,**} rwk,
+		deny @{HOME}/.waterfox/** rwk,
+		deny @{HOME}/.cache/** rwk,
+
+		# glycin cannot use px/cx due to PR_SET_NO_NEW_PRIVS from bwrap
+		/usr/lib/glycin-loaders/2+/glycin-* ix,
+		signal send peer=waterfox,
+		signal receive peer=waterfox,
+	}
+	signal send peer=waterfox//glycin,
+
+
+	### Runs glxtest/vaapitest/etc to check GPU APIs
 
 	/usr/lib/waterfox/glxtest cx -> glxtest,
 	profile glxtest {
@@ -148,13 +188,5 @@ profile waterfox /usr/lib/waterfox/waterfox flags=(attach_disconnected) {
 
 		owner @{HOME}/.cache/waterfox/{,**} rwkm,
 	}
-
-	/usr/lib/glycin-loaders/2+/glycin-* cx -> glycin,
-	profile glycin {
-		#include <abstractions/base>
-		signal send peer=waterfox,
-		signal receive peer=waterfox,
-	}
-	signal send peer=waterfox//glycin,
 
 }
